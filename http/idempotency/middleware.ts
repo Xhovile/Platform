@@ -1,100 +1,134 @@
 import type { RequestHandler } from "express";
+import type { IdempotencyStore } from "./contracts.js";
 import {
   beginIdempotentOperation,
   completeIdempotentOperation,
   failIdempotentOperation,
   hashIdempotencyRequest,
-  IdempotencyKeyConflictError,
 } from "./idempotency.js";
+import { IdempotencyKeyConflictError } from "./contracts.js";
 
-export function createIdempotencyMiddleware(scope: string): RequestHandler {
-  return (req, res, next) => {
-    if (!["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
-      next();
-      return;
-    }
+export type IdempotencyMiddlewareOptions = {
+  scope: string;
+  store: IdempotencyStore;
+  leaseDurationMs?: number;
+  retentionMs?: number;
+  userIdResolver?: (request: unknown) => string | undefined;
+};
 
-    const keyValue = req.headers["idempotency-key"] ?? req.body?.idempotencyKey;
-    const key = typeof keyValue === "string" ? keyValue.trim() : "";
-    if (!key) {
-      next();
-      return;
-    }
+/**
+ * Express adapter. For database-backed business mutations, prefer completing
+ * the idempotency record inside the same transaction as the business write.
+ */
+export function createIdempotencyMiddleware(
+  options: IdempotencyMiddlewareOptions,
+): RequestHandler {
+  return (request, response, next) => {
+    void (async () => {
+      if (!["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
+        next();
+        return;
+      }
 
-    if (key.length > 200) {
-      res.status(400).json({ error: "Idempotency-Key is too long", code: "INVALID_IDEMPOTENCY_KEY" });
-      return;
-    }
+      const rawKey = request.headers["idempotency-key"] ?? request.body?.idempotencyKey;
+      const key = typeof rawKey === "string" ? rawKey.trim() : "";
+      if (!key) {
+        next();
+        return;
+      }
 
-    const userId = typeof (req as any).user?.uid === "string" ? String((req as any).user.uid).trim() : "";
-    if (!userId) {
-      next();
-      return;
-    }
+      const attachedUserId = (request as unknown as { user?: { uid?: unknown } }).user?.uid;
+      const userId = options.userIdResolver
+        ? options.userIdResolver(request)
+        : typeof attachedUserId === "string" ? attachedUserId.trim() : "";
 
-    let operation;
-    try {
-      operation = beginIdempotentOperation({
-        scope,
+      if (!userId) {
+        next();
+        return;
+      }
+
+      const operation = await beginIdempotentOperation({
+        store: options.store,
+        scope: options.scope,
         key,
         userId,
         requestHash: hashIdempotencyRequest({
-          method: req.method,
-          path: req.path,
-          body: req.body ?? null,
+          method: request.method,
+          path: request.path,
+          body: request.body ?? null,
         }),
+        leaseDurationMs: options.leaseDurationMs,
+        retentionMs: options.retentionMs,
       });
-    } catch (error) {
+
+      if (operation.kind === "replay") {
+        response.setHeader("Cache-Control", "no-store");
+        response.status(operation.status).json(operation.body);
+        return;
+      }
+
+      if (operation.kind === "processing") {
+        const retryAfter = Math.max(1, Math.ceil(operation.retryAfterMs / 1_000));
+        response.setHeader("Retry-After", String(retryAfter));
+        response.status(409).json({
+          error: "This operation is already being processed. Retry with the same Idempotency-Key.",
+          code: "IDEMPOTENCY_IN_PROGRESS",
+          retryAfter,
+        });
+        return;
+      }
+
+      let finalized = false;
+      const originalJson = response.json.bind(response);
+
+      response.json = ((body: unknown) => {
+        if (finalized) return originalJson(body);
+        finalized = true;
+
+        void (async () => {
+          if (response.statusCode >= 200 && response.statusCode < 500) {
+            await completeIdempotentOperation({
+              store: options.store,
+              id: operation.id,
+              leaseToken: operation.leaseToken,
+              status: response.statusCode,
+              body,
+              retentionMs: options.retentionMs,
+            });
+          } else {
+            await failIdempotentOperation({
+              store: options.store,
+              id: operation.id,
+              leaseToken: operation.leaseToken,
+            });
+          }
+
+          originalJson(body);
+        })().catch(next);
+
+        return response;
+      }) as typeof response.json;
+
+      response.on("finish", () => {
+        if (finalized) return;
+        finalized = true;
+        void failIdempotentOperation({
+          store: options.store,
+          id: operation.id,
+          leaseToken: operation.leaseToken,
+        }).catch(next);
+      });
+
+      next();
+    })().catch((error: unknown) => {
       if (error instanceof IdempotencyKeyConflictError) {
-        res.status(409).json({ error: error.message, code: "IDEMPOTENCY_KEY_REUSED" });
+        response.status(409).json({
+          error: error.message,
+          code: "IDEMPOTENCY_KEY_REUSED",
+        });
         return;
       }
       next(error);
-      return;
-    }
-
-    if (operation.kind === "replay") {
-      res.status(operation.status).json(operation.body);
-      return;
-    }
-
-    if (operation.kind === "processing") {
-      res.status(409).json({
-        error: "This operation is already being processed. Please retry with the same Idempotency-Key shortly.",
-        code: "IDEMPOTENCY_IN_PROGRESS",
-      });
-      return;
-    }
-
-    let finalized = false;
-    const originalJson = res.json.bind(res);
-
-    res.json = ((body: unknown) => {
-      if (!finalized) {
-        finalized = true;
-        try {
-          if (res.statusCode >= 200 && res.statusCode < 500) {
-            completeIdempotentOperation({ id: operation.id, status: res.statusCode, body });
-          } else {
-            failIdempotentOperation(operation.id);
-          }
-        } catch (error) {
-          console.error("Failed to persist idempotent operation:", error);
-        }
-      }
-      return originalJson(body);
-    }) as typeof res.json;
-
-    res.on("finish", () => {
-      if (finalized || res.statusCode < 500) return;
-      finalized = true;
-      try {
-        failIdempotentOperation(operation.id);
-      } catch (error) {
-        console.error("Failed to release failed idempotent operation:", error);
-      }
     });
-
-    next();
   };
 }

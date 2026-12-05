@@ -1,26 +1,62 @@
 # HTTP
 
-Reusable HTTP/server infrastructure for Xhovile applications.
+Reusable HTTP-layer infrastructure for Xhovile applications.
 
-## Purpose
+## Idempotency
 
-`http/` contains shared HTTP-layer primitives that standardize request/response boundaries without owning application routes or business logic.
+The idempotency module is storage-independent. Applications provide an
+IdempotencyStore and define their own scope, authenticated principal, and
+request fingerprint.
 
-## Design goals
+Public import:
 
-- Keep framework-independent HTTP contracts where practical.
-- Centralize reusable validation, error, and response behavior.
-- Keep application routing and authorization policies in consuming applications.
-- Avoid coupling Platform to a particular application's route tree.
+\`\`\`ts
+import {
+  beginIdempotentOperation,
+  completeIdempotentOperation,
+  failIdempotentOperation,
+  hashIdempotencyRequest,
+  FirestoreIdempotencyStore,
+} from "@xhovile/platform/idempotency";
+\`\`\`
+
+The core supports duplicate detection, stable request fingerprints,
+completed-response replay, processing leases, lease recovery, and conflict
+detection when the same key is used with a different payload.
+
+### Firestore
+
+FirestoreIdempotencyStore uses a transaction to atomically claim or recover
+an operation. Configure a Firestore TTL policy on its expiresAt field to
+automatically reclaim expired documents.
+
+For critical Firestore business mutations, call
+completeIdempotentOperation with the active Firestore transaction. The adapter
+reads and validates the lease before queuing the completion write. Call it
+before any writes in that transaction, because Firestore requires transaction
+reads to occur before writes. This commits the business mutation and replayable
+response together.
+
+### PostgreSQL
+
+PostgresIdempotencyStore accepts an injected pg-compatible pool and does not
+create tables during application requests. Apply POSTGRES_IDEMPOTENCY_SCHEMA
+through the consuming application's migration process.
+
+### Memory
+
+MemoryIdempotencyStore is process-local and intended for tests or development.
+It is not a distributed production store.
 
 ## Integration boundary
 
-Applications own route definitions, authentication/authorization policy, business logic, and framework configuration. Platform owns reusable HTTP primitives and adapters.
+Applications own routes, authentication, authorization, request validation,
+business mutations, and storage configuration. Platform owns the reusable
+contracts, adapters, and concurrency semantics.
 
-## Security
+## Safety
 
-HTTP helpers must preserve safe error handling, input validation, explicit content types, and appropriate security headers. Do not expose stack traces, secrets, or provider-specific credentials to clients.
-
-## Current status
-
-**Reusable capability — integration hardening/documentation in progress.**
+A request key is scoped by application operation and authenticated principal.
+Never use an untrusted client-supplied user identifier as the principal.
+Do not share a cache or idempotency namespace across applications unless the
+shared identity and isolation rules are explicitly designed.

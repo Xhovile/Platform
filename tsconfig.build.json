@@ -18,9 +18,12 @@
     "rate-limit/src/**/*.ts",
     "rate-limit/express/**/*.ts",
     "rate-limit/redis/**/*.ts",
+    "rate-limit/web/**/*.ts",
     "rate-limit/test/**/*.ts",
     "cache/src/**/*.ts",
     "cache/browser/**/*.ts",
-    "cache/test/**/*.ts"
+    "cache/redis/**/*.ts",
+    "cache/test/**/*.ts",
+    "http/idempotency/**/*.ts"
   ]
 }
