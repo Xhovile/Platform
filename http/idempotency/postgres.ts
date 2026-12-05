@@ -29,7 +29,7 @@ export interface PostgresPoolLike {
  * Platform deliberately does not create or mutate schemas during requests.
  */
 export const POSTGRES_IDEMPOTENCY_SCHEMA = [
-  "CREATE TABLE IF NOT EXISTS idempotency_operations (",
+  "CREATE TABLE IF NOT EXISTS platform_idempotency_operations (",
   "  id TEXT PRIMARY KEY,",
   "  scope TEXT NOT NULL,",
   "  user_id TEXT NOT NULL,",
@@ -45,10 +45,10 @@ export const POSTGRES_IDEMPOTENCY_SCHEMA = [
   "  updated_at_ms BIGINT NOT NULL,",
   "  completed_at_ms BIGINT",
   ");",
-  "CREATE UNIQUE INDEX IF NOT EXISTS idx_idempotency_operations_identity",
-  "  ON idempotency_operations (scope, user_id, idempotency_key);",
-  "CREATE INDEX IF NOT EXISTS idx_idempotency_operations_expiry",
-  "  ON idempotency_operations (expires_at_ms);",
+  "CREATE UNIQUE INDEX IF NOT EXISTS idx_platform_idempotency_operations_identity",
+  "  ON platform_idempotency_operations (scope, user_id, idempotency_key);",
+  "CREATE INDEX IF NOT EXISTS idx_platform_idempotency_operations_expiry",
+  "  ON platform_idempotency_operations (expires_at_ms);",
 ].join("\n");
 
 type IdempotencyRow = Record<string, unknown> & {
@@ -85,7 +85,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
 
       const inserted = await client.query(
         [
-          "INSERT INTO idempotency_operations (",
+          "INSERT INTO platform_idempotency_operations (",
           "id, scope, user_id, idempotency_key, request_hash, status, lease_token,",
           "lease_expires_at_ms, expires_at_ms, created_at_ms, updated_at_ms",
           ") VALUES ($1, $2, $3, $4, $5, 'processing', $6, $7, $8, $9, $9)",
@@ -119,7 +119,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
         [
           "SELECT id, request_hash, status, lease_token, lease_expires_at_ms,",
           "expires_at_ms, response_status, response_body_json",
-          "FROM idempotency_operations",
+          "FROM platform_idempotency_operations",
           "WHERE scope = $1 AND user_id = $2 AND idempotency_key = $3",
           "FOR UPDATE",
         ].join(" "),
@@ -164,7 +164,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
 
       await client.query(
         [
-          "UPDATE idempotency_operations",
+          "UPDATE platform_idempotency_operations",
           "SET request_hash = $1, status = 'processing', lease_token = $2,",
           "lease_expires_at_ms = $3, expires_at_ms = $4, response_status = NULL,",
           "response_body_json = NULL, completed_at_ms = NULL, updated_at_ms = $5",
@@ -206,7 +206,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     try {
       const result = await client.query(
         [
-          "UPDATE idempotency_operations",
+          "UPDATE platform_idempotency_operations",
           "SET status = 'completed', response_status = $1, response_body_json = $2,",
           "lease_expires_at_ms = 0, completed_at_ms = $3, updated_at_ms = $3, expires_at_ms = $4",
           "WHERE id = $5 AND lease_token = $6 AND status = 'processing'",
@@ -232,7 +232,7 @@ export class PostgresIdempotencyStore implements IdempotencyStore {
     try {
       const result = await client.query(
         [
-          "UPDATE idempotency_operations",
+          "UPDATE platform_idempotency_operations",
           "SET status = 'failed', lease_expires_at_ms = 0, updated_at_ms = $1",
           "WHERE id = $2 AND lease_token = $3 AND status = 'processing'",
           "RETURNING id",
