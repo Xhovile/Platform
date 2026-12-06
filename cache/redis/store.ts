@@ -74,9 +74,7 @@ export class RedisCache implements Cache {
     }
 
     this.invalidateInFlightKey(key);
-    await this.client.set(this.redisKey(key), serialized, {
-      PX: Math.max(1, Math.ceil(options.ttlMs)),
-    });
+    await this.writeSerialized(key, serialized, options.ttlMs);
   }
 
   async has(key: string): Promise<boolean> {
@@ -101,7 +99,7 @@ export class RedisCache implements Cache {
     return this.deleteByPattern(this.prefix + escapeRedisGlob(prefix) + "*");
   }
 
-  async getOrSet<T>(
+  getOrSet<T>(
     key: string,
     loader: () => Promise<T>,
     options: CacheSetOptions,
@@ -109,11 +107,8 @@ export class RedisCache implements Cache {
     this.validateKey(key);
     this.validateTtl(options.ttlMs);
 
-    const cached = await this.get<T>(key);
-    if (cached !== undefined) return cached;
-
     const current = this.inFlight.get(key);
-    if (current) return (await current) as T;
+    if (current) return current as Promise<T>;
 
     const generation = this.generation;
     const version = this.keyVersions.get(key) ?? 0;
@@ -124,16 +119,32 @@ export class RedisCache implements Cache {
       rejectLoad = reject;
     });
 
+    // Register before the first await so invalidate() can see even a load
+    // that is still checking Redis for an existing value.
     this.inFlight.set(key, pending);
 
     void (async () => {
       try {
+        const cached = await this.get<T>(key);
+        if (
+          cached !== undefined &&
+          generation === this.generation &&
+          version === (this.keyVersions.get(key) ?? 0)
+        ) {
+          resolveLoad(cached);
+          return;
+        }
+
         const value = await loader();
         if (
           generation === this.generation &&
           version === (this.keyVersions.get(key) ?? 0)
         ) {
-          await this.set(key, value, options);
+          const serialized = JSON.stringify(value);
+          if (typeof serialized !== "string") {
+            throw new TypeError("Redis cache values must be JSON-serializable.");
+          }
+          await this.writeSerialized(key, serialized, options.ttlMs);
         }
         resolveLoad(value);
       } catch (error) {
@@ -175,6 +186,12 @@ export class RedisCache implements Cache {
     } while (cursor !== "0");
 
     return removed;
+  }
+
+  private async writeSerialized(key: string, serialized: string, ttlMs: number): Promise<void> {
+    await this.client.set(this.redisKey(key), serialized, {
+      PX: Math.max(1, Math.ceil(ttlMs)),
+    });
   }
 
   private redisKey(key: string): string {
