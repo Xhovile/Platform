@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type {
   RateLimitContext,
   RateLimitKey,
@@ -8,6 +9,11 @@ import type {
 const DEFAULT_CUSTOM_KEY_PREFIX = 'custom';
 const MAX_CUSTOM_KEY_LENGTH = 256;
 
+/** Hash subject identifiers so Redis keys do not reveal raw IPs or user IDs. */
+function hashIdentifier(value: string): string {
+  return createHash('sha256').update(value).digest('hex');
+}
+
 export function resolveRateLimitKey(
   strategy: RateLimitKeyStrategy,
   context: RateLimitContext,
@@ -17,22 +23,24 @@ export function resolveRateLimitKey(
     case 'ip':
       return {
         strategy,
-        value: `ip:${requireContextValue(context.ip, 'ip')}`,
+        value: 'ip:' + hashIdentifier(requireContextValue(context.ip, 'ip')),
       };
     case 'user':
       return {
         strategy,
-        value: `user:${requireContextValue(context.userId, 'userId')}`,
+        value: 'user:' + hashIdentifier(requireContextValue(context.userId, 'userId')),
       };
     case 'ip+user':
       return {
         strategy,
-        value: `ip+user:${requireContextValue(context.ip, 'ip')}:${requireContextValue(context.userId, 'userId')}`,
+        value: 'ip+user:' +
+          hashIdentifier(requireContextValue(context.ip, 'ip')) + ':' +
+          hashIdentifier(requireContextValue(context.userId, 'userId')),
       };
     case 'route':
       return {
         strategy,
-        value: `route:${requireContextValue(context.route, 'route')}`,
+        value: 'route:' + requireContextValue(context.route, 'route'),
       };
     case 'custom': {
       if (!customResolver) {
@@ -44,12 +52,13 @@ export function resolveRateLimitKey(
         throw new Error('The custom key resolver must return a non-empty string.');
       }
       if (value.length > MAX_CUSTOM_KEY_LENGTH) {
-        throw new Error(`The custom key resolver must return at most ${MAX_CUSTOM_KEY_LENGTH} characters.`);
+        throw new Error('The custom key resolver must return at most ' +
+          MAX_CUSTOM_KEY_LENGTH + ' characters.');
       }
 
       return {
         strategy,
-        value: `${DEFAULT_CUSTOM_KEY_PREFIX}:${value}`,
+        value: DEFAULT_CUSTOM_KEY_PREFIX + ':' + hashIdentifier(value),
       };
     }
   }
@@ -57,7 +66,7 @@ export function resolveRateLimitKey(
 
 function requireContextValue(value: string | undefined, name: string): string {
   if (!value) {
-    throw new Error(`Rate-limit key strategy requires context.${name}.`);
+    throw new Error('Rate-limit key strategy requires context.' + name + '.');
   }
   return value;
 }

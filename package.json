@@ -36,6 +36,10 @@
       "types": "./dist/rate-limit/redis/index.d.ts",
       "import": "./dist/rate-limit/redis/index.js"
     },
+    "./rate-limit/web": {
+      "types": "./dist/rate-limit/web/index.d.ts",
+      "import": "./dist/rate-limit/web/index.js"
+    },
     "./cache": {
       "types": "./dist/cache/src/index.d.ts",
       "import": "./dist/cache/src/index.js"
@@ -43,13 +47,29 @@
     "./cache/browser": {
       "types": "./dist/cache/browser/index.d.ts",
       "import": "./dist/cache/browser/index.js"
+    },
+    "./cache/redis": {
+      "types": "./dist/cache/redis/index.d.ts",
+      "import": "./dist/cache/redis/index.js"
+    },
+    "./idempotency": {
+      "types": "./dist/http/idempotency/index.d.ts",
+      "import": "./dist/http/idempotency/index.js"
     }
   },
-  "files": ["dist", "auth", "rate-limit", "cache", "README.md", "docs"],
+  "files": [
+    "dist",
+    "auth",
+    "http",
+    "rate-limit",
+    "cache",
+    "README.md",
+    "docs"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.build.json --noEmit",
-    "test": "npm run build && node --test dist/cache/test/*.test.js dist/rate-limit/test/*.test.js dist/auth/otp/test/*.test.js",
+    "test": "npm run build && node --test dist/cache/test/*.test.js dist/cache/redis/test/*.test.js dist/rate-limit/test/*.test.js dist/rate-limit/web/test/*.test.js dist/http/idempotency/test/*.test.js dist/auth/otp/test/*.test.js",
     "prepare": "npm run build"
   },
   "peerDependencies": {

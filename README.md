@@ -1,142 +1,83 @@
 # Xhovile Platform
 
-Shared, production-ready infrastructure for Xhovile applications.
+Shared infrastructure for Xhovile applications. Capabilities are implemented
+once, tested independently, and consumed by multiple products. Applications
+own their identity, data, route policies, and provider configuration.
 
-## What this repository is
+## Capabilities
 
-Xhovile/Platform is the home for reusable application infrastructure that should be built once, tested independently, and consumed by multiple Xhovile products.
+### Authentication — Passkeys / WebAuthn
 
-Applications should provide their own UI, identity/account integration, storage adapters, and product-specific configuration. Platform capabilities must remain application-agnostic.
+The passkeys package provides reusable server and browser WebAuthn flows,
+credential verification, and ceremony handling. It is intentionally separate
+from application-specific identity and session handling.
 
-## Current capabilities
+### Authentication — OTP
 
-### Authentication → Passkeys / WebAuthn
+The OTP package provides secure one-time-password generation, challenge
+semantics, persistence and delivery contracts, rate-limit integration, and
+delivery-provider abstractions. Applications own challenge storage,
+credentials, templates, and identity mapping.
 
-Passkeys are a production capability in Platform.
+### Global rate limiting
 
-The reusable Passkey package lives under:
+Import from \`@xhovile/platform/rate-limit\`. Policies remain application-owned.
+The Redis store provides atomic fixed-window counters shared across application
+instances. Platform includes Express and Web Request/Response adapters:
 
-~~~text
-auth/passkeys/
-~~~
+\`\`\`ts
+import { RateLimiter, fixedWindowPolicy } from "@xhovile/platform/rate-limit";
+import { RedisStore } from "@xhovile/platform/rate-limit/redis";
+import { rateLimitRequest } from "@xhovile/platform/rate-limit/web";
+\`\`\`
 
-It provides the WebAuthn ceremony and verification layer for:
+### Distributed caching
 
-- discoverable/passwordless authentication
-- passkey registration
-- passkey authentication
-- credential verification
-- challenge/ceremony handling
-- browser helpers
-- server-side verification contracts
+Platform provides process-local MemoryCache, browser-local BrowserCache, and
+RedisCache for cross-instance sharing:
 
-The implementation uses SimpleWebAuthn and is intentionally independent of BuyMesho.
+\`\`\`ts
+import { RedisCache } from "@xhovile/platform/cache/redis";
+\`\`\`
 
-### Authentication → OTP
+RedisCache supports JSON values, TTL, prefix invalidation, clear, and
+cache-aside loading with per-process concurrent-miss coalescing. Applications
+must use distinct Redis prefixes. Cache entries are never an authorization
+source of truth.
 
-OTP is a reusable one-time-password capability available through:
+### Global idempotency
 
-~~~text
-auth/otp/
-~~~
+Import from \`@xhovile/platform/idempotency\`. The core provides stable request
+fingerprinting, duplicate-request detection, completed-response replay,
+processing leases, safe recovery, and key/payload conflict detection.
+FirestoreIdempotencyStore and PostgresIdempotencyStore keep persistence
+provider-specific and outside the core.
 
-Public consumers import it from:
+For Firestore mutations, complete the idempotency response within the same
+Firestore transaction as the business write. External operations such as
+Cloudinary require a separate durable state machine or outbox; a Firestore
+transaction cannot make an external API call atomic.
 
-~~~ts
-import { issueOtp, verifyOtp } from "@xhovile/platform/otp";
-~~~
+## Isolation model
 
-The module provides:
+Global means shared across instances of one application. It does not mean
+WarmHeart, BuyMesho, and other products share user records, counters, cache
+entries, or idempotency results. Each consumer must use application-specific
+Redis prefixes and idempotency scopes.
 
-- secure OTP generation and hashing
-- challenge expiry and attempt semantics
-- single-use verification
-- application-owned persistence contracts
-- delivery-provider contracts
-- shared rate-limit integration
-- WhatsApp delivery through a concrete provider
+## Package and distribution
 
-The application remains responsible for identity mapping, challenge storage implementation, rate-limit policy, delivery credentials/template configuration, and sessions.
+The package remains marked private for registry publishing. Consumers may use
+the public Platform repository as a Git dependency pinned to an exact commit,
+or the organization may configure an authenticated private package registry.
+Do not use a moving branch reference in production dependencies.
 
-### Caching
+## Development
 
-Platform provides an infrastructure-free in-process TTL cache through:
+\`\`\`sh
+npm install
+npm run build
+npm test
+\`\`\`
 
-~~~text
-@xhovile/platform/cache
-~~~
-
-The cache provides:
-
-- get, set, has, delete
-- getOrSet for cache-aside loading
-- prefix invalidation
-- TTL expiry
-- bounded memory with LRU-style eviction
-- concurrent miss coalescing
-
-The implementation stores values in the application's process memory. It does not require Redis, a separate database, a separate server, or a third-party cache provider.
-
-For browser applications, Platform also provides:
-
-~~~text
-@xhovile/platform/cache/browser
-~~~
-
-This uses browser localStorage with TTL metadata. Browser entries remain local to the user's device and are not shared with other users or backend instances.
-
-Neither cache is a source of truth. Applications must always be able to reload the underlying data when a cache entry is absent or expired.
-
-### BuyMesho integration
-
-BuyMesho is a consumer of Platform authentication capabilities.
-
-~~~text
-BuyMesho
-   ↓
-Xhovile Platform authentication capability
-   ↓
-verification
-   ↓
-BuyMesho identity/storage
-   ↓
-Firebase account/session
-~~~
-
-BuyMesho-specific concerns such as Firebase identity, sessions, UI, and database adapters stay in BuyMesho rather than being moved into Platform.
-
-## What is intentionally not in Platform
-
-Platform must not contain BuyMesho-specific UI, Firebase account logic, product routes, or application-specific business rules.
-
-## Planned capabilities
-
-~~~text
-Platform/
-├── auth/
-│   ├── passkeys/
-│   ├── otp/
-│   ├── TOTP/
-│   ├── sessions/
-│   └── recovery/
-├── payments/
-├── messaging/
-├── notifications/
-└── shared/
-~~~
-
-These areas should be added when working implementations are extracted from products or when a capability has a clear reusable interface.
-
-## Working principle
-
-**Extract before rewrite.**
-
-When a capability already works in a production application, move the reusable core into Platform carefully, stabilize it with tests and documentation, then make the application consume Platform instead of duplicating the implementation.
-
-## Status
-
-Passkeys: **Production integration in BuyMesho — complete for the current scope.**
-
-OTP: **Reusable core, storage/delivery contracts, rate-limit integration, and WhatsApp provider implemented; consumer integration remains application-specific.**
-
-Cache: **Infrastructure-free in-process server cache and browser-local cache implemented; application integration remains product-specific.**
+The TypeScript build covers every public module and its package export tests.
