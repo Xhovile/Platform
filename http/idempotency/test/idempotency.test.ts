@@ -6,12 +6,12 @@ import {
   failIdempotentOperation,
   hashIdempotencyRequest,
 } from "../idempotency.js";
-import { IdempotencyKeyConflictError } from "../contracts.js";
+import { IdempotencyKeyConflictError, type IdempotencyStore } from "../contracts.js";
 import { FirestoreIdempotencyStore } from "../firestore.js";
 import { MemoryIdempotencyStore } from "../memory.js";
 import { POSTGRES_IDEMPOTENCY_SCHEMA } from "../postgres.js";
 
-function fixture(store = new MemoryIdempotencyStore()) {
+function fixture(store: IdempotencyStore = new MemoryIdempotencyStore()) {
   const now = 10_000;
   return {
     store,
